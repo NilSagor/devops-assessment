@@ -1,0 +1,12 @@
+node_modules
+npm-debug.log*
+.git
+.github
+coverage
+__tests__
+*.md
+.env*
+terraform
+k8s
+monitoring
+scripts
