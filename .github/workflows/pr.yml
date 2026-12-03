@@ -1,0 +1,37 @@
+name: pr-checks
+on:
+  pull_request:
+    branches: [main, dev]
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+jobs:
+  lint-test-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "20", cache: npm }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test -- --coverage
+      - name: Coverage summary
+        uses: romeovs/lcov-reporter-action@v0.3.1
+        with: { lcov-file: ./coverage/lcov.info }
+      - name: hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with: { dockerfile: Dockerfile, failure-threshold: warning }
+      - name: shellcheck
+        uses: ludeeus/action-shellcheck@2.0.0
+        with: { scandir: ./scripts }
+      - name: Build image
+        run: docker build -t app:pr-${{ github.sha }} .
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: app:pr-${{ github.sha }}
+          format: table
+          exit-code: "1"
+          severity: CRITICAL
+          ignore-unfixed: true

@@ -16,7 +16,7 @@ graceful shutdown. Containerized with a multi-stage distroless build.
 | 2. CI/CD Pipeline | ✅ done |
 | 3. Infrastructure as Code | ✅ done |
 | 4. Kubernetes Deployment | ✅ done |
-| 5. Observability Stack | ⏳ pending |
+| 5. Observability Stack | ✅ done |
 | 6. Linux Automation Scripting | ⏳ pending |
 | 7. Documentation | ⏳ pending |
 
@@ -220,6 +220,145 @@ kubectl rollout history deploy/devops-app
 - Pod IAM: IRSA (IAM Roles for Service Accounts) for per-pod AWS permissions.
 - Logs: Fluent Bit → CloudWatch Logs (or Loki on EKS).
 - Registry pull: ECR with IRSA-based auth.
+
+## Observability Stack
+
+Six components run locally via `monitoring/docker-compose.monitoring.yml`:
+**Prometheus, Grafana, Loki, Grafana Alloy, Node Exporter, cAdvisor**.
+
+Only Grafana is exposed on the host (`:3000`). All other components
+communicate over an internal `obs` bridge network.
+
+### Run
+
+```bash
+# From repo root — .env must exist with GF_ADMIN_PASSWORD set
+echo "GF_ADMIN_PASSWORD=changeme" > .env
+docker compose -f monitoring/docker-compose.monitoring.yml up -d
+open http://localhost:3000
+```
+
+Grafana credentials: `admin` / value of `GF_ADMIN_PASSWORD`.
+
+### Components
+
+| Service | Image | Purpose | Retention |
+|---|---|---|---|
+| Prometheus | `prom/prometheus:v2.54.1` | Metrics scrape + storage | 15d (`--storage.tsdb.retention.time=15d`) |
+| Loki | `grafana/loki:3.1.1` | Log storage | 168h / 7d (`limits_config.retention_period`) |
+| Alloy | `grafana/alloy:v1.9.2` | Docker log discovery → JSON parse → Loki | — |
+| Node Exporter | `prom/node-exporter:v1.8.2` | Host metrics | — |
+| cAdvisor | `gcr.io/cadvisor/cadvisor:v0.49.1` | Per-container metrics | — |
+| Grafana | `grafana/grafana:11.1.4` | Dashboards + alerting UI | — |
+
+### Metrics collection
+
+Prometheus scrapes three targets (`monitoring/prometheus/prometheus.yml`):
+
+- `app:8080` — the Node service's `/metrics` endpoint
+- `node-exporter:9100` — host CPU, memory, disk, network
+- `cadvisor:8080` — per-container CPU and memory
+
+Verify all targets are up:
+
+```bash
+curl -s http://localhost:9090/api/v1/targets \
+  | jq -r '.data.activeTargets[] | "\(.labels.job): \(.health)"'
+```
+
+Expected output: `app: up`, `node: up`, `cadvisor: up`.
+
+### Log pipeline
+
+Docker container logs → **Alloy** → JSON parse (`level`, `path`) → **Loki** →
+**Grafana**.
+
+Alloy config (`monitoring/alloy/config.alloy`) uses:
+
+- `discovery.docker` to find containers
+- `loki.source.docker` to tail logs
+- `loki.process` with `stage.json` to extract `level` and `path`
+- `stage.labels` to promote those two fields to Loki labels
+
+**Label cardinality rationale:** `level` has ~5 distinct values and `path`
+has ~5 endpoints. Both are bounded and safe as labels. `status` and `method`
+remain in the log body — promoting them would create thousands of series as
+traffic patterns vary.
+
+### Dashboards (provisioned as code)
+
+All three dashboards are JSON files committed under
+`monitoring/grafana/dashboards/` and auto-loaded by Grafana at startup:
+
+| File | Panels |
+|---|---|
+| `application.json` | Request rate (`sum(rate(http_requests_total[5m]))`), error rate (5xx ratio), latency p50/p95/p99 (`histogram_quantile`), **Loki logs panel filtered to `{level="error"}`** |
+| `host.json` | CPU, memory, disk, network from Node Exporter |
+| `containers.json` | Per-container CPU and memory usage vs. configured limit from cAdvisor (`container_memory_usage_bytes / container_spec_memory_limit_bytes`) |
+
+Data sources are also provisioned from
+`monitoring/grafana/provisioning/datasources/datasources.yml` — no manual UI
+configuration is required.
+
+Screenshots: `docs/evidence/dashboards/dashboard.png`.
+
+
+### Alerting (4 rules in `monitoring/prometheus/rules.yml`)
+
+| Alert | Expression | `for` | Reasoning |
+|---|---|---|---|
+| `AppInstanceDown` | `up{job="app"} == 0` | 2m | Avoids flapping on brief restarts |
+| `HighErrorRate` | `sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m])) > 0.05` | 5m | >5% 5xx indicates SLO burn; 5m smooths single blips |
+| `HostDiskHigh` | `(1 - node_filesystem_avail_bytes{fstype!~"tmpfs\|overlay"} / node_filesystem_size_bytes{fstype!~"tmpfs\|overlay"}) > 0.80` | 10m | Leaves ~20% headroom before writes fail |
+| `ContainerMemoryNearLimit` | `container_memory_usage_bytes{name!=""} / container_spec_memory_limit_bytes{name!=""} > 0.9` | 10m | Warns before OOMKill fires at 100% |
+
+Validate rule syntax:
+
+```bash
+docker run --rm --entrypoint /bin/promtool \
+  -v $(pwd)/monitoring/prometheus:/etc/prometheus \
+  prom/prometheus:v2.54.1 check rules /etc/prometheus/rules.yml
+```
+
+Expected output: `SUCCESS: 4 rules found`.
+
+### Host access and privileges
+
+| Component | Mounts / privileges | Why |
+|---|---|---|
+| cAdvisor | `privileged: true`, `/dev/kmsg`, `/sys:ro`, `/var/lib/docker:ro`, `/var/run:ro`, `/dev/disk:ro` | Required to read cgroup metrics and Docker container metadata |
+| Node Exporter | `pid: host`, `/:/host:ro` | Required to report **host** metrics, not container-level metrics |
+
+**macOS note:** Node Exporter mounts `/:/host:ro` without the `rslave`
+propagation flag because Docker Desktop for Mac does not support mount
+propagation. On Linux hosts, `rslave` can be added for correct mount event
+propagation.
+
+### Hygiene and security
+
+- `GF_SECURITY_ADMIN_PASSWORD` is required via `.env` (no hardcoded default).
+- Only Grafana is bound to a host port; all other services are internal.
+- Every image is pinned to a specific tag.
+- All provisioning (datasources, dashboards, Prometheus rules, Alloy pipeline,
+  Loki config) lives in the repository.
+
+### Troubleshooting: "An error spike appears on the Application dashboard"
+
+1. The **Application dashboard** shows `Error rate` rising and p95 latency
+   spiking in the same time range.
+2. The **Loki logs panel on the same dashboard** is filtered to
+   `{level="error"}`. Click the panel → inspect the `path` label to see which
+   endpoint is failing.
+3. Cross-check the **Containers dashboard**: is the affected container near
+   its memory limit? CPU throttled?
+4. Cross-check the **Host dashboard**: is the host under memory pressure or
+   is disk full?
+5. Correlate with the latest deploy: check the `release` workflow run on
+   GitHub Actions or `kubectl rollout history deploy/devops-app`.
+6. If the error correlates with a new release, roll back using the SSM
+   rollback (Phase 2) or `kubectl rollout undo` (Phase 4).
+
+
 
 
 ## Repository Layout

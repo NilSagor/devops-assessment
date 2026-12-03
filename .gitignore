@@ -11,3 +11,8 @@ terraform/*.tfvars
 k8s/secrets/*.yaml
 !k8s/secrets/.gitkeep
 k8s/secret.yaml
+
+monitoring/.env
+monitoring/grafana-data/
+monitoring/loki-data/
+monitoring/prom-data/
