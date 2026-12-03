@@ -15,7 +15,7 @@ graceful shutdown. Containerized with a multi-stage distroless build.
 | 1. Application & Containerization | ✅ done |
 | 2. CI/CD Pipeline | ✅ done |
 | 3. Infrastructure as Code | ✅ done |
-| 4. Kubernetes Deployment | ⏳ pending |
+| 4. Kubernetes Deployment | ✅ done |
 | 5. Observability Stack | ⏳ pending |
 | 6. Linux Automation Scripting | ⏳ pending |
 | 7. Documentation | ⏳ pending |
@@ -156,6 +156,71 @@ terraform destroy -var-file=staging.tfvars
 docker build -t devops-task-app .
 docker images devops-task-app
 ```
+
+## Kubernetes Deployment
+
+Manifests in `k8s/` deploy to a local cluster (kind, minikube, or k3d). A
+managed cluster is not required.
+
+### Files
+
+k8s/
+├── deployment.yaml
+├── service.yaml
+├── ingress.yaml
+├── configmap.yaml
+├── secret.yaml.example # apply with kubectl create secret, not committed
+├── hpa.yaml
+└── kustomization.yaml
+
+
+
+### Highlights
+
+- **2 replicas** minimum, rolling update with `maxUnavailable: 0`.
+- **Liveness + readiness** probes hit `/health`.
+- **CPU/memory requests + limits** (100m/64Mi req, 500m/256Mi limit).
+- **Security context:** non-root UID 65532, read-only rootfs, all capabilities
+  dropped, `seccompProfile: RuntimeDefault`.
+- **HPA:** 70% CPU target, min 2 / max 6.
+
+### Run
+
+```bash
+kind create cluster --name devops
+
+# Secret is created from env var — nothing committed in plaintext
+kubectl create secret generic devops-app-secret \
+  --from-literal=API_TOKEN="${API_TOKEN:-replace-me}"
+
+kubectl apply -f k8s/configmap.yaml
+kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml \
+              -f k8s/ingress.yaml -f k8s/hpa.yaml
+kubectl rollout status deploy/devops-app
+
+# No ingress controller? Use port-forward:
+kubectl port-forward svc/devops-app 8080:80
+
+```
+
+### Zero-downtime rollout demo
+```bash
+kubectl set image deploy/devops-app app=devops-task-app:1.0.1
+kubectl rollout status deploy/devops-app     # succeeds with 0 downtime
+
+# Rollback
+kubectl rollout undo deploy/devops-app
+kubectl rollout history deploy/devops-app
+```
+
+### Production on EKS — what would change
+- Ingress: AWS Load Balancer Controller instead of nginx ingress class.
+- Secrets: External Secrets Operator + AWS Secrets Manager, or Sealed Secrets.
+- Node autoscaling: Karpenter (or Cluster Autoscaler).
+- Pod IAM: IRSA (IAM Roles for Service Accounts) for per-pod AWS permissions.
+- Logs: Fluent Bit → CloudWatch Logs (or Loki on EKS).
+- Registry pull: ECR with IRSA-based auth.
+
 
 ## Repository Layout
 .

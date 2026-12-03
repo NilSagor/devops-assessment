@@ -10,3 +10,4 @@ terraform/*.tfstate*
 terraform/*.tfvars
 k8s/secrets/*.yaml
 !k8s/secrets/.gitkeep
+k8s/secret.yaml
