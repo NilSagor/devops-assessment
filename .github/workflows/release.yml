@@ -8,20 +8,19 @@ permissions:
   id-token: write
   packages: write
 
-env:
-  IMAGE: ghcr.io/${{ github.repository }}
-
 jobs:
   build-push-deploy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0      
+          fetch-depth: 0
 
-      - name: Extract version
+      - name: Set lowercase image name and version
         id: meta
-        run: echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -32,34 +31,39 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # --- Build but DO NOT push yet ---
-      - name: Build image
+      # --- Build local amd64 image for Trivy scan BEFORE pushing ---
+      - name: Build image for scan
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           push: false
           load: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
           tags: |
-            ${{ env.IMAGE }}:${{ github.sha }}
-            ${{ env.IMAGE }}:${{ steps.semver.outputs.version }}
+            ${{ steps.meta.outputs.image }}:${{ github.sha }}
 
       # --- Scan BEFORE push ---
       - name: Trivy (fail on CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          image-ref: ${{ steps.meta.outputs.image }}:${{ github.sha }}
           exit-code: "1"
           severity: CRITICAL
           ignore-unfixed: true
 
-      # --- Push only if scan passed ---
-      - name: Push image
-        run: |
-          docker push ${{ env.IMAGE }}:${{ github.sha }}
-          docker push ${{ env.IMAGE }}:${{ steps.semver.outputs.version }}
+      # --- Build & Push multi-arch only if scan passed ---
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          cache-from: type=gha
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ github.sha }}
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
 
       # --- Gate: skip AWS steps when no credentials configured ---
       - name: Check AWS credentials
@@ -95,16 +99,17 @@ jobs:
         env:
           INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
           NEW_TAG: ${{ github.sha }}
+          IMAGE: ${{ steps.meta.outputs.image }}
         run: |
           CMD=$(aws ssm send-command --instance-ids "$INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
             --parameters commands="[
-              'set -e',
-              'docker pull ${{ env.IMAGE }}:$NEW_TAG',
-              'docker rm -f app || true',
-              'docker run -d --name app --restart unless-stopped -p 8080:8080 --log-driver=awslogs --log-opt awslogs-group=/devops-app/app --log-opt awslogs-region=${{ vars.AWS_REGION }} ${{ env.IMAGE }}:$NEW_TAG',
-              'sleep 10',
-              'curl -fsS http://localhost:8080/health || exit 1'
+              \"set -e\",
+              \"docker pull $IMAGE:$NEW_TAG\",
+              \"docker rm -f app || true\",
+              \"docker run -d --name app --restart unless-stopped -p 8080:8080 --log-driver=awslogs --log-opt awslogs-group=/devops-app/app --log-opt awslogs-region=${{ vars.AWS_REGION }} $IMAGE:$NEW_TAG\",
+              \"sleep 10\",
+              \"curl -fsS http://localhost:8080/health || exit 1\"
             ]" --query 'Command.CommandId' --output text)
           echo "cmd_id=$CMD" >> "$GITHUB_OUTPUT"
           aws ssm wait command-executed --command-id "$CMD" --instance-id "$INSTANCE_ID" || true
@@ -125,13 +130,12 @@ jobs:
         env:
           INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
           PREV_TAG: ${{ steps.prev.outputs.tag }}
+          IMAGE: ${{ steps.meta.outputs.image }}
         run: |
           aws ssm send-command --instance-ids "$INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
             --parameters commands="[
-              'docker rm -f app || true',
-              'docker run -d --name app --restart unless-stopped -p 8080:8080 --log-driver=awslogs --log-opt awslogs-group=/devops-app/app --log-opt awslogs-region=${{ vars.AWS_REGION }} ${{ env.IMAGE }}:$PREV_TAG'
+              \"docker rm -f app || true\",
+              \"docker run -d --name app --restart unless-stopped -p 8080:8080 --log-driver=awslogs --log-opt awslogs-group=/devops-app/app --log-opt awslogs-region=${{ vars.AWS_REGION }} $IMAGE:$PREV_TAG\"
             ]"
           echo "Rolled back to $PREV_TAG"
-      
-
