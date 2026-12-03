@@ -15,4 +15,4 @@ k8s/secret.yaml
 monitoring/.env
 monitoring/grafana-data/
 monitoring/loki-data/
-monitoring/prom-data/
+monitoring/prom-data/.DS_Store
