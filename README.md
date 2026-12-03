@@ -300,7 +300,7 @@ Data sources are also provisioned from
 `monitoring/grafana/provisioning/datasources/datasources.yml` — no manual UI
 configuration is required.
 
-Screenshots: `docs/evidence/dashboards/dashboard.png`.
+Screenshots: `![Dashboard Screenshot](./docs/evidence/dashboards/dashboard.png)`.
 
 
 ### Alerting (4 rules in `monitoring/prometheus/rules.yml`)
