@@ -6,7 +6,7 @@ RUN --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev
 COPY src ./src
 
-FROM gcr.io/distroless/nodejs22-debian12:nonroot
+FROM gcr.io/distroless/nodejs22-debian13:nonroot
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/src ./src
