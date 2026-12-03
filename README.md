@@ -13,8 +13,8 @@ graceful shutdown. Containerized with a multi-stage distroless build.
 | Phase | Status |
 |-------|--------|
 | 1. Application & Containerization | ✅ done |
-| 2. CI/CD Pipeline | ⏳ pending |
-| 3. Infrastructure as Code | ⏳ pending |
+| 2. CI/CD Pipeline | ✅ done |
+| 3. Infrastructure as Code | ✅ done |
 | 4. Kubernetes Deployment | ⏳ pending |
 | 5. Observability Stack | ⏳ pending |
 | 6. Linux Automation Scripting | ⏳ pending |
@@ -69,6 +69,77 @@ npm test -- --coverage
 Three endpoint tests cover /, /health, and /metrics.
 
 
+
+
+## Infrastructure (Terraform)
+
+Terraform provisions an EC2 deployment target in the default VPC, with a
+scoped IAM instance profile, CloudWatch log shipping, and remote state in
+S3 with native lockfile locking.
+
+### Resources
+
+- `aws_instance` — Amazon Linux 2023, `t3.micro` (Free Tier), default VPC subnet
+- `aws_security_group` — ingress only on port 8080 (`allowed_cidr` variable)
+- `aws_iam_role` + `aws_iam_instance_profile` — ECR pull, CloudWatch Logs
+  write, and SSM parameter access scoped to the app's log group and parameter
+  prefix
+- `aws_cloudwatch_log_group` — `/<env>-app/app` with configurable retention
+  (`log_retention_days`)
+- `user_data` — installs Docker, runs the container with the `awslogs` driver
+- **Remote state:** S3 bucket with `use_lockfile = true` (Terraform ≥ 1.10),
+  encryption enabled
+
+### Layout
+
+terraform/
+├── backend.tf # S3 backend, use_lockfile
+├── main.tf
+├── variables.tf
+├── outputs.tf
+├── userdata.sh.tpl
+├── staging.tfvars
+├── production.tfvars
+└── tests/
+└── plan.tftest.hcl # mock_provider — runs without AWS credentials
+
+
+### Local validation (no AWS account required)
+
+The assignment does not include an AWS account, so the code is validated
+offline with a mock provider:
+
+```bash
+cd terraform
+terraform init -backend=false     # skip S3 backend
+terraform fmt -check
+terraform validate                # syntax + variable checks
+terraform test                    # mock_provider, no AWS calls
+```
+
+### Applying to real AWS
+
+```bash
+
+# 1. Create the state bucket once
+cd terraform/bootstrap
+terraform init && terraform apply
+
+# 2. Configure the backend with the created bucket name
+cd .. && terraform init -migrate-state
+
+# 3. Plan and apply per environment
+terraform plan  -var-file=staging.tfvars
+terraform apply -var-file=staging.tfvars
+
+terraform output instance_id    # set as repo variable EC2_INSTANCE_ID
+terraform output public_ip
+
+# 4. Teardown
+terraform destroy -var-file=staging.tfvars
+```
+
+
 ## Docker Image
 
 - Multi-stage build: node:20.15.1-bookworm-slim → gcr.io/distroless/nodejs20-debian12:nonroot.
@@ -84,23 +155,33 @@ Three endpoint tests cover /, /health, and /metrics.
 ```bash
 docker build -t devops-task-app .
 docker images devops-task-app
-
 ```
 
 ## Repository Layout
-
 .
+├── .github/
+│ └── workflows/
+│ ├── pr.yml
+│ └── release.yml
 ├── src/
-│   ├── app.js
-│   ├── config.js
-│   ├── logger.js
-│   ├── metrics.js
-│   └── server.js
-├── __tests__/
-│   └── app.test.js
+│ ├── app.js
+│ ├── config.js
+│ ├── logger.js
+│ ├── metrics.js
+│ └── server.js
+├── tests/
+│ └── app.test.js
+├── terraform/
+│ ├── backend.tf
+│ ├── main.tf
+│ ├── variables.tf
+│ ├── outputs.tf
+│ ├── userdata.sh.tpl
+│ ├── staging.tfvars
+│ ├── production.tfvars
+│ └── tests/plan.tftest.hcl
 ├── Dockerfile
 ├── .dockerignore
 ├── docker-compose.yml
 ├── package.json
 └── README.md
-
