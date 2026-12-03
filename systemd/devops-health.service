@@ -1,0 +1,6 @@
+# devops-health.service
+[Unit]
+Description=System health check
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/system_health.sh --json

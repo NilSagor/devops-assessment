@@ -17,7 +17,7 @@ graceful shutdown. Containerized with a multi-stage distroless build.
 | 3. Infrastructure as Code | ✅ done |
 | 4. Kubernetes Deployment | ✅ done |
 | 5. Observability Stack | ✅ done |
-| 6. Linux Automation Scripting | ⏳ pending |
+| 6. Linux Automation Scripting | ✅ done |
 | 7. Documentation | ⏳ pending |
 
 ## Prerequisites
@@ -358,6 +358,78 @@ propagation.
    GitHub Actions or `kubectl rollout history deploy/devops-app`.
 6. If the error correlates with a new release, roll back using the SSM
    rollback (Phase 2) or `kubectl rollout undo` (Phase 4).
+
+## Linux Automation Script
+
+`scripts/system_health.sh` collects CPU, memory, disk usage for all mounted
+filesystems, load average, and the top 5 processes by memory. It appends a
+timestamped entry to `health_log.txt` and exits with a meaningful code so
+cron or a systemd timer can alert on it.
+
+### Usage
+
+```bash
+./scripts/system_health.sh                  # human-readable
+./scripts/system_health.sh --json           # JSON output
+./scripts/system_health.sh --disk 80 --cpu 90 --mem 85   # custom thresholds
+./scripts/system_health.sh --help
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--json` | off | Emit JSON only (also appended to log) |
+| `--disk N` | 80 | Warn when any filesystem usage exceeds N% |
+| `--cpu N` | 90 | Warn when CPU usage exceeds N% |
+| `--mem N` | 85 | Warn when memory usage exceeds N% |
+| `--help` | — | Print usage and exit 0 |
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Healthy — no threshold exceeded |
+| 1 | Warning — one or more thresholds exceeded |
+| 2 | Critical — three or more thresholds exceeded simultaneously |
+
+These are intended for monitoring tools: a non-zero exit triggers an alert.
+
+### Log rotation
+
+When `health_log.txt` exceeds 5 MB, it is rotated to `health_log.txt.1`
+(single generation, sufficient for a monitoring helper). The path and limit
+are defined at the top of the script.
+
+### ShellCheck
+
+The script passes `shellcheck` with no warnings:
+
+```bash
+shellcheck scripts/system_health.sh   # no output = pass
+```
+
+It uses `set -euo pipefail`, validates arguments, and provides `--help`.
+
+### systemd timer
+
+`systemd/devops-health.service` and `systemd/devops-health.timer` run the
+script every 5 minutes on a Linux host:
+
+```bash
+sudo cp scripts/system_health.sh /usr/local/bin/
+sudo cp systemd/devops-health.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now devops-health.timer
+systemctl list-timers | grep devops-health
+```
+
+The timer uses `OnBootSec=2min` to avoid a burst of checks at boot, then
+`OnUnitActiveSec=5min` for the recurring schedule.
+
+### Cron alternative
+
+```cron
+*/5 * * * * /usr/local/bin/system_health.sh --json >> /var/log/devops-health/cron.log 2>&1
+```
 
 
 
