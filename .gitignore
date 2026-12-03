@@ -16,3 +16,4 @@ monitoring/.env
 monitoring/grafana-data/
 monitoring/loki-data/
 monitoring/prom-data/.DS_Store
+.DS_Store
