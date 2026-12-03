@@ -1,0 +1,26 @@
+groups:
+  - name: app
+    rules:
+      - alert: AppInstanceDown
+        expr: up{job="app"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "App exporter is down" }
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(http_requests_total[5m])) > 0.05
+        for: 5m
+        labels: { severity: warning }
+      - alert: HostDiskHigh
+        expr: |
+          (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}
+               / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}) > 0.80
+        for: 10m
+        labels: { severity: warning }
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          container_memory_usage_bytes{name!=""}
+            / container_spec_memory_limit_bytes{name!=""} > 0.9
+        for: 10m
+        labels: { severity: warning }
